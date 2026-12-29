@@ -37,6 +37,7 @@ img{max-width:100%;display:block;margin:10px 0}
 <p>Drag your finger over the text you want. Drag again to redo it.</p>
 <canvas id="canvas"></canvas>
 <label id="addrow" hidden><input type="checkbox" id="add"> <span id="addname"></span></label><br>
+<label><input type="checkbox" id="join" checked> Join lines into paragraphs</label><br>
 <button id="part">Read selected area</button>
 <button id="all">Read whole photo</button>
 </div>
@@ -144,6 +145,10 @@ $('photo').onchange=async e=>{
   e.target.value='';
 };
 
+const tidy=t=>t.split(/\n\s*\n/)
+  .map(p=>p.replace(/(\p{L})-[ \t]*\n\s*(?=\p{Ll})/gu,'$1').replace(/\s*\n\s*/g,' ').trim())
+  .filter(Boolean).join('\n\n');
+
 async function read(area){
   const c=document.createElement('canvas');
   c.width=area.w;c.height=area.h;
@@ -159,13 +164,14 @@ async function read(area){
     }});
     const {data}=await worker.recognize(image);
     if(!data.text.trim())throw new Error('empty');
+    const text=$('join').checked?tidy(data.text):data.text.trim();
     const date=new Date().toLocaleDateString();
     if($('add').checked&&current){
       current.images=[...(current.images||[current.image]),image];
-      current.text=current.text.trimEnd()+'\n\n'+data.text;
+      current.text=current.text.trimEnd()+'\n\n'+text;
       show(current);
     }else{
-      show({id:Date.now(),title:'Scan '+date+', '+new Date().toLocaleTimeString(),date,images:[image],text:data.text});
+      show({id:Date.now(),title:'Scan '+date+', '+new Date().toLocaleTimeString(),date,images:[image],text});
     }
     save();
     $('add').checked=true;
@@ -193,7 +199,7 @@ $('word').onclick=async()=>{
   const doc=new Document({sections:[{children:[
     new Paragraph({text:current.title,heading:HeadingLevel.HEADING_1}),
     new Paragraph('Source: text read from a photo ('+current.date+')'),
-    ...current.text.split('\n').map(line=>new Paragraph(line))
+    ...current.text.split(/\n+/).map(line=>new Paragraph({text:line,spacing:{after:160}}))
   ]}]});
   const a=document.createElement('a');
   a.href=URL.createObjectURL(await Packer.toBlob(doc));
