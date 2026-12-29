@@ -38,6 +38,7 @@ img{max-width:100%;display:block;margin:10px 0}
 <canvas id="canvas"></canvas>
 <label id="addrow" hidden><input type="checkbox" id="add"> <span id="addname"></span></label><br>
 <label><input type="checkbox" id="join" checked> Join lines into paragraphs</label><br>
+<label><input type="checkbox" id="sharp" checked> Sharpen before reading</label><br>
 <button id="part">Read selected area</button>
 <button id="all">Read whole photo</button>
 </div>
@@ -149,6 +150,24 @@ const tidy=t=>t.split(/\n\s*\n/)
   .map(p=>p.replace(/(\p{L})-[ \t]*\n\s*(?=\p{Ll})/gu,'$1').replace(/\s*\n\s*/g,' ').trim())
   .filter(Boolean).join('\n\n');
 
+// Compare each dot with the paper around it, which removes shadows and greyness
+function sharpen(src){
+  const make=(w,h)=>{const c=document.createElement('canvas');c.width=w;c.height=h;return c};
+  const w=src.width,h=src.height;
+  const small=make(Math.max(1,Math.round(w/32)),Math.max(1,Math.round(h/32)));
+  const sx=small.getContext('2d');sx.imageSmoothingQuality='high';sx.drawImage(src,0,0,small.width,small.height);
+  const bg=make(w,h).getContext('2d');bg.drawImage(small,0,0,w,h);
+  const out=make(w,h),ox=out.getContext('2d');ox.drawImage(src,0,0);
+  const img=ox.getImageData(0,0,w,h),a=img.data,b=bg.getImageData(0,0,w,h).data;
+  const grey=(p,i)=>.299*p[i]+.587*p[i+1]+.114*p[i+2];
+  for(let i=0;i<a.length;i+=4){
+    const ratio=grey(a,i)/Math.max(1,grey(b,i));
+    a[i]=a[i+1]=a[i+2]=(ratio-.4)/.55*255;
+  }
+  ox.putImageData(img,0,0);
+  return out;
+}
+
 async function read(area){
   const c=document.createElement('canvas');
   c.width=area.w;c.height=area.h;
@@ -162,7 +181,7 @@ async function read(area){
     worker=await Tesseract.createWorker($('lang').value,1,{logger:m=>{
       if(m.status==='recognizing text')status('Reading the text: '+Math.round(m.progress*100)+'%');
     }});
-    const {data}=await worker.recognize(image);
+    const {data}=await worker.recognize($('sharp').checked?sharpen(c):image);
     if(!data.text.trim())throw new Error('empty');
     const text=$('join').checked?tidy(data.text):data.text.trim();
     const date=new Date().toLocaleDateString();
