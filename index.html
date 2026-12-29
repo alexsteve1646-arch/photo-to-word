@@ -20,6 +20,7 @@ textarea{min-height:320px;font:1.05rem/1.7 Georgia,serif;margin:10px 0}
 button{cursor:pointer;border-color:var(--blue);color:var(--blue);font-weight:600}
 img{max-width:100%;display:block;margin:10px 0}
 #list button{display:block;width:100%;text-align:left;margin-top:8px}
+#canvas{width:100%;touch-action:none;display:block;margin:8px 0}
 [hidden]{display:none}
 </style>
 </head>
@@ -32,6 +33,12 @@ img{max-width:100%;display:block;margin:10px 0}
 <select id="lang"><option value="eng">English</option><option value="swa">Kiswahili</option></select></label>
 <p></p>
 <input type="file" id="photo" accept="image/*" aria-label="Take or choose a photo">
+<div id="crop" hidden>
+<p>Drag your finger over the text you want. Drag again to redo it.</p>
+<canvas id="canvas"></canvas>
+<button id="part">Read selected area</button>
+<button id="all">Read whole photo</button>
+</div>
 <p id="status" role="status"></p>
 </div>
 <div class="sheet" id="editor" hidden>
@@ -86,28 +93,77 @@ async function shrink(file){
   return c.toDataURL('image/jpeg',.85);
 }
 
+const canvas=$('canvas'),ctx=canvas.getContext('2d');
+let photo=null,box=null,start=null,busy=false;
+
+function draw(){
+  ctx.drawImage(photo,0,0);
+  if(!box)return;
+  ctx.lineWidth=Math.max(4,canvas.width/150);
+  ctx.strokeStyle='#ffd84d';ctx.fillStyle='rgba(255,216,77,.25)';
+  ctx.fillRect(box.x,box.y,box.w,box.h);ctx.strokeRect(box.x,box.y,box.w,box.h);
+}
+const point=e=>{
+  const r=canvas.getBoundingClientRect();
+  const clamp=(v,max)=>Math.min(max,Math.max(0,v));
+  return{x:clamp((e.clientX-r.left)*canvas.width/r.width,canvas.width),
+         y:clamp((e.clientY-r.top)*canvas.height/r.height,canvas.height)};
+};
+canvas.onpointerdown=e=>{if(busy)return;canvas.setPointerCapture(e.pointerId);start=point(e);box=null;draw()};
+canvas.onpointermove=e=>{
+  if(!start)return;
+  const p=point(e);
+  box={x:Math.min(p.x,start.x),y:Math.min(p.y,start.y),w:Math.abs(p.x-start.x),h:Math.abs(p.y-start.y)};
+  draw();
+};
+canvas.onpointerup=canvas.onpointercancel=()=>start=null;
+
 $('photo').onchange=async e=>{
   const file=e.target.files[0];
   if(!file)return;
-  e.target.disabled=true;
   try{
     status('Preparing the photo...');
-    const image=await shrink(file);
-    const worker=await Tesseract.createWorker($('lang').value,1,{logger:m=>{
+    const img=new Image();
+    img.src=await shrink(file);
+    await img.decode();
+    photo=img;box=null;
+    canvas.width=img.width;canvas.height=img.height;
+    $('crop').hidden=false;draw();status('');
+  }catch(err){status('Could not open that photo. Try another one.')}
+  e.target.value='';
+};
+
+async function read(area){
+  const c=document.createElement('canvas');
+  c.width=area.w;c.height=area.h;
+  c.getContext('2d').drawImage(photo,area.x,area.y,area.w,area.h,0,0,c.width,c.height);
+  const image=c.toDataURL('image/jpeg',.9);
+  const controls=[$('part'),$('all'),$('photo'),$('lang')];
+  busy=true;controls.forEach(x=>x.disabled=true);
+  let worker;
+  try{
+    status('Getting ready to read...');
+    worker=await Tesseract.createWorker($('lang').value,1,{logger:m=>{
       if(m.status==='recognizing text')status('Reading the text: '+Math.round(m.progress*100)+'%');
     }});
     const {data}=await worker.recognize(image);
-    await worker.terminate();
     if(!data.text.trim())throw new Error('empty');
     const date=new Date().toLocaleDateString();
     show({id:Date.now(),title:'Scan '+date,date,image,text:data.text});
     save();
+    $('crop').hidden=true;
     status('Done. Check the text against your photo.');
   }catch(err){
-    status('Could not read that photo. Use good light, hold the phone flat over the page, and check your internet.');
+    status('Could not read any text. Try a bigger box or a clearer photo, and check your internet.');
   }
-  e.target.disabled=false;e.target.value='';
+  if(worker)await worker.terminate();
+  busy=false;controls.forEach(x=>x.disabled=false);
+}
+$('part').onclick=()=>{
+  if(!box||box.w<30||box.h<30){status('Drag a box over the text first.');return}
+  read(box);
 };
+$('all').onclick=()=>read({x:0,y:0,w:photo.width,h:photo.height});
 
 $('title').oninput=$('text').oninput=()=>{
   current.title=$('title').value;current.text=$('text').value;save();
