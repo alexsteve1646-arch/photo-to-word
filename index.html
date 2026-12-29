@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Photo to Word</title>
+<style>
+:root{--bg:#e9eef2;--paper:#fff;--ink:#17222e;--soft:#526171;--blue:#1f4e8c;--mark:#ffd84d;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#10161d;--paper:#1a232d;--ink:#eef3f7;--soft:#a9b7c5;--blue:#8db8f0;--mark:#8a6d00;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:720px;margin:auto;padding:20px 16px}
+h1{font:700 2rem/1.2 Georgia,serif;margin:0 0 4px}
+h1 span{box-shadow:inset 0 -.4em var(--mark)}
+p{color:var(--soft);margin:4px 0 16px}
+.sheet{background:var(--paper);padding:16px;margin-bottom:16px;border-radius:4px}
+input,select,textarea,button{font:inherit;color:var(--ink);background:var(--paper);border:1px solid var(--soft);border-radius:4px;padding:10px;max-width:100%}
+input[type=text],textarea{width:100%}
+textarea{min-height:320px;font:1.05rem/1.7 Georgia,serif;margin:10px 0}
+button{cursor:pointer;border-color:var(--blue);color:var(--blue);font-weight:600}
+img{max-width:100%;display:block;margin:10px 0}
+#list button{display:block;width:100%;text-align:left;margin-top:8px}
+[hidden]{display:none}
+</style>
+</head>
+<body>
+<main>
+<h1><span>Photo to Word</span></h1>
+<p>Take a clear photo of a page, fix any mistakes, then download it as a Word file.</p>
+<div class="sheet">
+<label>Language of the text
+<select id="lang"><option value="eng">English</option><option value="swa">Kiswahili</option></select></label>
+<p></p>
+<input type="file" id="photo" accept="image/*" aria-label="Take or choose a photo">
+<p id="status" role="status"></p>
+</div>
+<div class="sheet" id="editor" hidden>
+<input type="text" id="title" aria-label="Title">
+<p id="source"></p>
+<details><summary>Show the original photo</summary><img id="pic" alt="Original photo of the text"></details>
+<textarea id="text" aria-label="Text from the photo"></textarea>
+<button id="word">Download Word file</button>
+<button id="del">Delete this document</button>
+</div>
+<div class="sheet"><strong>Saved on this device</strong><div id="list"></div></div>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/docx@8.5.0/build/index.umd.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+let db,current=null,sure=false;
+const status=m=>$('status').textContent=m;
+
+const open=indexedDB.open('photo-to-word',1);
+open.onupgradeneeded=()=>open.result.createObjectStore('docs',{keyPath:'id'});
+open.onsuccess=()=>{db=open.result;list()};
+open.onerror=()=>status('This browser cannot save documents. Download your Word file before closing.');
+const store=mode=>db.transaction('docs',mode).objectStore('docs');
+function save(){if(db&&current)store('readwrite').put(current).onsuccess=list}
+
+function list(){
+  store('readonly').getAll().onsuccess=e=>{
+    $('list').textContent=e.target.result.length?'':'Nothing yet. Your scans will appear here.';
+    e.target.result.reverse().forEach(d=>{
+      const b=document.createElement('button');
+      b.textContent=d.title+' (from a photo, '+d.date+')';
+      b.onclick=()=>show(d);
+      $('list').append(b);
+    });
+  };
+}
+
+function show(d){
+  current=d;sure=false;$('del').textContent='Delete this document';
+  $('editor').hidden=false;
+  $('title').value=d.title;$('text').value=d.text;$('pic').src=d.image;
+  $('source').textContent='This text came from a photo taken or added on '+d.date+'.';
+}
+
+async function shrink(file){
+  const bmp=await createImageBitmap(file,{imageOrientation:'from-image'});
+  const s=Math.min(1,2000/Math.max(bmp.width,bmp.height));
+  const c=document.createElement('canvas');
+  c.width=bmp.width*s;c.height=bmp.height*s;
+  c.getContext('2d').drawImage(bmp,0,0,c.width,c.height);
+  return c.toDataURL('image/jpeg',.85);
+}
+
+$('photo').onchange=async e=>{
+  const file=e.target.files[0];
+  if(!file)return;
+  e.target.disabled=true;
+  try{
+    status('Preparing the photo...');
+    const image=await shrink(file);
+    const worker=await Tesseract.createWorker($('lang').value,1,{logger:m=>{
+      if(m.status==='recognizing text')status('Reading the text: '+Math.round(m.progress*100)+'%');
+    }});
+    const {data}=await worker.recognize(image);
+    await worker.terminate();
+    if(!data.text.trim())throw new Error('empty');
+    const date=new Date().toLocaleDateString();
+    show({id:Date.now(),title:'Scan '+date,date,image,text:data.text});
+    save();
+    status('Done. Check the text against your photo.');
+  }catch(err){
+    status('Could not read that photo. Use good light, hold the phone flat over the page, and check your internet.');
+  }
+  e.target.disabled=false;e.target.value='';
+};
+
+$('title').oninput=$('text').oninput=()=>{
+  current.title=$('title').value;current.text=$('text').value;save();
+};
+
+$('word').onclick=async()=>{
+  const {Document,Packer,Paragraph,HeadingLevel}=docx;
+  const doc=new Document({sections:[{children:[
+    new Paragraph({text:current.title,heading:HeadingLevel.HEADING_1}),
+    new Paragraph('Source: text read from a photo ('+current.date+')'),
+    ...current.text.split('\n').map(line=>new Paragraph(line))
+  ]}]});
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(await Packer.toBlob(doc));
+  a.download=(current.title.replace(/[\\/:*?"<>|]/g,'-')||'scan')+'.docx';
+  a.click();
+};
+
+$('del').onclick=()=>{
+  if(!sure){sure=true;$('del').textContent='Tap again to delete';return}
+  store('readwrite').delete(current.id).onsuccess=list;
+  current=null;$('editor').hidden=true;
+};
+</script>
+</body>
+</html>
