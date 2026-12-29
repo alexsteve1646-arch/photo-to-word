@@ -36,6 +36,7 @@ img{max-width:100%;display:block;margin:10px 0}
 <div id="crop" hidden>
 <p>Drag your finger over the text you want. Drag again to redo it.</p>
 <canvas id="canvas"></canvas>
+<label id="addrow" hidden><input type="checkbox" id="add"> <span id="addname"></span></label><br>
 <button id="part">Read selected area</button>
 <button id="all">Read whole photo</button>
 </div>
@@ -44,7 +45,7 @@ img{max-width:100%;display:block;margin:10px 0}
 <div class="sheet" id="editor" hidden>
 <input type="text" id="title" aria-label="Title">
 <p id="source"></p>
-<details><summary>Show the original photo</summary><img id="pic" alt="Original photo of the text"></details>
+<details><summary>Show the original photos</summary><div id="pics"></div></details>
 <textarea id="text" aria-label="Text from the photo"></textarea>
 <button id="word">Download Word file</button>
 <button id="del">Delete this document</button>
@@ -77,10 +78,20 @@ function list(){
   };
 }
 
+function offer(){
+  $('addrow').hidden=!current;
+  if(current)$('addname').textContent='Add to "'+current.title+'"';
+  else $('add').checked=false;
+}
+
 function show(d){
   current=d;sure=false;$('del').textContent='Delete this document';
   $('editor').hidden=false;
-  $('title').value=d.title;$('text').value=d.text;$('pic').src=d.image;
+  $('title').value=d.title;$('text').value=d.text;
+  $('pics').replaceChildren(...(d.images||[d.image]).map((src,i)=>{
+    const img=new Image();img.src=src;img.alt='Original photo, part '+(i+1);return img;
+  }));
+  offer();
   $('source').textContent='This text came from a photo taken or added on '+d.date+'.';
 }
 
@@ -149,10 +160,17 @@ async function read(area){
     const {data}=await worker.recognize(image);
     if(!data.text.trim())throw new Error('empty');
     const date=new Date().toLocaleDateString();
-    show({id:Date.now(),title:'Scan '+date,date,image,text:data.text});
+    if($('add').checked&&current){
+      current.images=[...(current.images||[current.image]),image];
+      current.text=current.text.trimEnd()+'\n\n'+data.text;
+      show(current);
+    }else{
+      show({id:Date.now(),title:'Scan '+date+', '+new Date().toLocaleTimeString(),date,images:[image],text:data.text});
+    }
     save();
-    $('crop').hidden=true;
-    status('Done. Check the text against your photo.');
+    $('add').checked=true;
+    box=null;draw();
+    status('Added to "'+current.title+'". Select the next part, or take another photo.');
   }catch(err){
     status('Could not read any text. Try a bigger box or a clearer photo, and check your internet.');
   }
@@ -160,13 +178,14 @@ async function read(area){
   busy=false;controls.forEach(x=>x.disabled=false);
 }
 $('part').onclick=()=>{
+  if(!photo)return;
   if(!box||box.w<30||box.h<30){status('Drag a box over the text first.');return}
   read(box);
 };
 $('all').onclick=()=>read({x:0,y:0,w:photo.width,h:photo.height});
 
 $('title').oninput=$('text').oninput=()=>{
-  current.title=$('title').value;current.text=$('text').value;save();
+  current.title=$('title').value;current.text=$('text').value;offer();save();
 };
 
 $('word').onclick=async()=>{
@@ -185,7 +204,7 @@ $('word').onclick=async()=>{
 $('del').onclick=()=>{
   if(!sure){sure=true;$('del').textContent='Tap again to delete';return}
   store('readwrite').delete(current.id).onsuccess=list;
-  current=null;$('editor').hidden=true;
+  current=null;$('editor').hidden=true;offer();
 };
 </script>
 </body>
